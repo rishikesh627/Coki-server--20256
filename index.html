@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title> COOKIE SERVER</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{min-height:100%}
+body{
+  font-family:'Space Grotesk',sans-serif;
+  color:#f3efe6;
+  background:#0c0c0e;
+  overflow-x:hidden;
+}
+
+/* ===== faint fixed texture, no animation = fast ===== */
+.bg-glow{
+  position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(circle at 12% 8%, rgba(255,176,32,.06), transparent 40%),
+    radial-gradient(circle at 88% 92%, rgba(255,176,32,.04), transparent 45%);
+}
+.grid-overlay{
+  position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.5;
+  background-image: linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px);
+  background-size:100% 38px;
+}
+
+.container{
+  width:92%;max-width:660px;margin:0 auto 56px;
+  position:relative;z-index:2;
+}
+
+/* ===== NAMEPLATE / BANNER ===== */
+.plate{
+  margin-top:36px;border-radius:6px;position:relative;overflow:hidden;
+  background:#131316;
+  border:1px solid rgba(255,255,255,.08);
+}
+.plate::before{
+  content:'';position:absolute;inset:0;
+  background:repeating-linear-gradient(180deg, rgba(255,255,255,.015) 0 1px, transparent 1px 3px);
+  pointer-events:none;
+}
+#bannerImg{width:100%;height:180px;object-fit:cover;display:block}
+#bannerPlaceholder{
+  height:180px;padding:0 26px;
+  display:flex;flex-direction:column;justify-content:center;gap:6px;
+}
+.plate-eyebrow{
+  font-family:'JetBrains Mono',monospace;font-size:.68rem;letter-spacing:.5px;
+  color:#8d8b93;
+}
+.banner-title{
+  font-family:'Space Grotesk',sans-serif;font-size:2.4rem;font-weight:700;
+  letter-spacing:-.5px;color:#f3efe6;line-height:1.05;
+}
+.banner-sub{
+  font-family:'JetBrains Mono',monospace;
+  font-size:.78rem;color:#ffb020;margin-top:2px;
+}
+.banner-badge{
+  position:absolute;top:14px;right:16px;
+  font-family:'JetBrains Mono',monospace;
+  background:rgba(12,12,14,.7);
+  border:1px solid rgba(255,82,82,.4);color:#ff5252;
+  padding:5px 11px;border-radius:5px;font-size:.7rem;font-weight:500;letter-spacing:.3px;
+  backdrop-filter:blur(4px);
+}
+.banner-badge.on{color:#35d399;border-color:rgba(53,211,153,.4)}
+
+/* ===== SECTIONS (ledger, not card kit) ===== */
+.section{
+  margin-top:34px;
+  animation:fadeUp .4s ease both;
+}
+.section:nth-of-type(2){animation-delay:.05s}
+.section:nth-of-type(3){animation-delay:.1s}
+.section:nth-of-type(4){animation-delay:.15s}
+.section:nth-of-type(5){animation-delay:.2s}
+@keyframes fadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+
+.section-head{
+  display:flex;align-items:baseline;justify-content:space-between;
+  padding-bottom:12px;margin-bottom:20px;
+  border-bottom:1px solid rgba(255,255,255,.09);
+}
+.section-head h2{
+  font-size:1.15rem;font-weight:600;letter-spacing:-.2px;
+}
+.section-head .tag{
+  font-family:'JetBrains Mono',monospace;font-size:.68rem;
+  color:#8d8b93;letter-spacing:.5px;
+}
+#connStatus{
+  display:inline-block;width:7px;height:7px;border-radius:50%;
+  background:#ff5252;margin-right:7px;
+}
+#connStatus.on{background:#35d399;box-shadow:0 0 6px #35d399}
+
+/* ===== MONITOR — mono ledger, not a card grid ===== */
+.monitor-grid{
+  display:grid;grid-template-columns:repeat(3,1fr);
+}
+.stat{
+  text-align:left;padding:2px 18px;
+  border-left:1px solid rgba(255,255,255,.09);
+}
+.stat:first-child{border-left:none;padding-left:0}
+.stat .lbl{
+  font-size:.74rem;color:#8d8b93;display:block;margin-bottom:8px;
+}
+.stat .val{
+  font-family:'JetBrains Mono',monospace;font-size:1.5rem;font-weight:600;display:block;
+  color:#f3efe6;letter-spacing:-.5px;
+}
+.stat.pink .val{color:#ffb020}
+.stat.gold .val{color:#35d399}
+
+/* ===== FORM ===== */
+label{
+  display:block;margin-top:20px;font-weight:500;font-size:.86rem;
+  color:#c9c6cf;
+}
+label .req{color:#ffb020}
+label:first-of-type{margin-top:0}
+
+input[type="text"],input[type="number"],select,textarea{
+  width:100%;padding:11px 2px;margin-top:8px;border-radius:0;
+  background:transparent;
+  border:none;border-bottom:1px solid rgba(255,255,255,.16);
+  color:#f3efe6;font-size:15px;font-family:'Space Grotesk',sans-serif;
+  outline:none;transition:border-color .15s;
+}
+input:focus,select:focus,textarea:focus{ border-color:#ffb020; }
+select option{background:#131316;color:#fff}
+textarea{
+  height:100px;resize:vertical;border:1px solid rgba(255,255,255,.14);border-radius:8px;
+  padding:12px 14px;
+  font-family:'JetBrains Mono',monospace;font-size:.82rem;
+  background:rgba(255,255,255,.03);color:#c9c6cf;
+}
+textarea:focus{border-color:#ffb020}
+input[type="file"]{color:#8d8b93;font-size:.85rem;padding:8px 0}
+input[type="file"]::file-selector-button{
+  background:transparent;border:1px solid rgba(255,255,255,.18);color:#f3efe6;
+  padding:7px 14px;border-radius:6px;margin-right:12px;cursor:pointer;font-weight:500;
+  font-family:'Space Grotesk',sans-serif;font-size:.83rem;
+  transition:border-color .15s,color .15s;
+}
+input[type="file"]::file-selector-button:hover{border-color:#ffb020;color:#ffb020}
+
+/* segmented toggle — flat tabs w/ sliding underline */
+.seg{
+  display:flex;margin-top:8px;border-bottom:1px solid rgba(255,255,255,.12);
+}
+.seg button{
+  flex:1;background:transparent;border:none;color:#8d8b93;padding:10px 4px;
+  font-weight:500;cursor:pointer;font-family:'Space Grotesk',sans-serif;
+  font-size:.9rem;border-bottom:2px solid transparent;margin-bottom:-1px;
+  transition:color .15s,border-color .15s;
+}
+.seg button.active{ color:#f3efe6;border-color:#ffb020; }
+
+/* ===== BUTTONS ===== */
+.btn{
+  width:100%;padding:14px;margin-top:26px;border-radius:8px;
+  font-family:'Space Grotesk',sans-serif;font-size:.92rem;font-weight:600;letter-spacing:.2px;
+  cursor:pointer;transition:transform .15s, filter .15s, background .15s;
+  border:1px solid transparent;
+}
+.btn:hover{transform:translateY(-1px);filter:brightness(1.08)}
+.btn:active{transform:translateY(0)}
+.btn.start{
+  background:#ffb020;color:#161005;
+}
+.btn.stop{
+  background:transparent;color:#ff5252;border-color:rgba(255,82,82,.45);
+}
+.btn.stop:hover{background:rgba(255,82,82,.08)}
+
+/* ===== LOG ===== */
+#log{
+  height:200px;overflow-y:auto;border-radius:8px;padding:14px 16px;
+  background:#0a0a0c;border:1px solid rgba(255,255,255,.09);
+  font-family:'JetBrains Mono',monospace;font-size:.79rem;line-height:1.7;
+  color:#c9c6cf;white-space:pre-wrap;
+}
+#log .t{color:#5c5a62}
+#log .ok{color:#35d399}
+#log .warn{color:#ffb020}
+#log .err{color:#ff5252}
+#log .info{color:#8fb8d6}
+#log::-webkit-scrollbar{width:7px}
+#log::-webkit-scrollbar-track{background:#0a0a0c}
+#log::-webkit-scrollbar-thumb{background:#2a2a30;border-radius:8px}
+
+.footer{
+  text-align:center;margin-top:34px;color:#5c5a62;font-size:.74rem;letter-spacing:.3px;
+  font-family:'JetBrains Mono',monospace;
+}
+.footer b{color:#ffb020}
+.hidden{display:none}
+
+@media(max-width:480px){
+  .banner-title{font-size:1.9rem}
+  .monitor-grid{grid-template-columns:1fr 1fr}
+  .stat:nth-child(3){grid-column:1/-1;border-left:none;padding-left:0;margin-top:14px;padding-top:14px;border-top:1px solid rgba(255,255,255,.09)}
+}
+</style>
+</head>
+<body>
+
+<div class="bg-glow"></div>
+<div class="grid-overlay"></div>
+
+<div class="container">
+
+  <!-- ============ BANNER ============ -->
+  <div class="plate">
+    <img id="bannerImg" class="hidden" src="" alt="Banner">
+    <div id="bannerPlaceholder">
+      <span class="plate-eyebrow">SYS // AUTOMATION</span>
+      <div class="banner-title">YK TRICKS INDIA</div>
+      <div class="banner-sub">— Cookie Server —</div>
+    </div>
+    <div class="banner-badge" id="bannerBadge">● OFFLINE</div>
+  </div>
+
+  <!-- ============ LIVE MONITOR ============ -->
+  <div class="section">
+    <div class="section-head">
+      <h2>Live Monitor</h2>
+      <span class="tag"><span id="connStatus" class="off"></span><span id="connText">OFFLINE</span></span>
+    </div>
+    <div class="monitor-grid">
+      <div class="stat">
+        <span class="lbl">Uptime</span>
+        <span class="val" id="uptimeValue">0h 0m 0s</span>
+      </div>
+      <div class="stat pink">
+        <span class="lbl">Active Tasks</span>
+        <span class="val" id="activeTasks">0</span>
+      </div>
+      <div class="stat gold">
+        <span class="lbl">Messages Sent</span>
+        <span class="val" id="sent">0</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ START TASK ============ -->
+  <div class="section">
+    <div class="section-head">
+      <h2>▶ Start Task</h2>
+      <span class="tag">RUN</span>
+    </div>
+
+    <label>Cookie Input Method</label>
+    <div class="seg" id="cookieSeg">
+      <button class="active" data-m="file" onclick="setMethod('file')">📁 Upload File</button>
+      <button data-m="paste" onclick="setMethod('paste')">📋 Paste Cookies</button>
+    </div>
+
+    <div id="fileInputArea">
+      <label>Cookie File <span class="req">*</span></label>
+      <input type="file" id="cookieFile" accept=".txt">
+    </div>
+
+    <div id="pasteInputArea" class="hidden">
+      <label>Paste Cookies <span class="req">*</span></label>
+      <textarea id="cookieText" placeholder="Yahan cookies paste karo..."></textarea>
+    </div>
+
+    <label>Message File <span class="req">*</span></label>
+    <input type="file" id="msg" accept=".txt">
+
+    <label>Thread ID <span class="req">*</span></label>
+    <input type="text" id="thread" placeholder="Thread ID daalo...">
+
+    <label>Delay (seconds)</label>
+    <input type="number" id="delay" value="10">
+
+    <label>Haters Name</label>
+    <input type="text" id="haters" placeholder="...">
+
+    <label>Last Name</label>
+    <input type="text" id="last" placeholder="...">
+
+    <button id="startBtn" class="btn start">⚡ START TASK</button>
+  </div>
+
+  <!-- ============ STOP TASK ============ -->
+  <div class="section">
+    <div class="section-head">
+      <h2>⏹ Stop Task</h2>
+      <span class="tag">KILL</span>
+    </div>
+    <label>Task ID <span class="req">*</span></label>
+    <input type="text" id="taskIdInput" placeholder="Task ID yahan daalo...">
+    <button id="stopBtn" class="btn stop">⏹ STOP</button>
+  </div>
+
+  <!-- ============ LOG ============ -->
+  <div class="section">
+    <div class="section-head">
+      <h2>💻 Terminal Log</h2>
+      <span class="tag">REALTIME</span>
+    </div>
+    <div id="log">[system] Booting...\n</div>
+  </div>
+
+  <div class="footer">⚡ <b>COOKIE SERVER</b> • Legend Mode v2.1 ⚡</div>
+</div>
+
+<script>
+/* ============================================================
+   👑 BANNER CONFIG — APNI IMAGE KA LINK YAHAN DAALO 👑
+   Neeche double quotes ke andar apni image ka link paste karo.
+   Link khali chhoda to default COOKIE SERVER banner dikhega.
+   ============================================================ */
+const BANNER_URL = "https://i.ibb.co/wZCd6w7R/facusio-wallpaper-7415568-1920.jpg";
+
+/* ================= LOG SYSTEM ================= */
+const logBox = document.getElementById("log");
+function log(msg, type = "info"){
+  const t = new Date().toLocaleTimeString();
+  const cls = {info:"info", ok:"ok", warn:"warn", err:"err"}[type] || "info";
+  logBox.innerHTML += `<span class="t">[${t}]</span> <span class="${cls}">${msg}</span>\n`;
+  logBox.scrollTop = logBox.scrollHeight;
+}
+
+/* ================= BANNER RENDER ================= */
+(function initBanner(){
+  if(BANNER_URL){
+    const img = document.getElementById("bannerImg");
+    img.src = BANNER_URL;
+    img.onload = () => {
+      img.classList.remove("hidden");
+      document.getElementById("bannerPlaceholder").classList.add("hidden");
+    };
+    img.onerror = () => log("⚠️ Banner image load nahi hui — link check karo", "warn");
+  }
+})();
+
+/* ================= SEGMENTED METHOD TOGGLE ================= */
+let cookieMethod = "file";
+function setMethod(m){
+  cookieMethod = m;
+  document.getElementById("cookieSeg").querySelectorAll("button").forEach(b =>
+    b.classList.toggle("active", b.dataset.m === m));
+  document.getElementById("fileInputArea").classList.toggle("hidden", m !== "file");
+  document.getElementById("pasteInputArea").classList.toggle("hidden", m !== "paste");
+}
+
+/* ================= WEBSOCKET ================= */
+let ws;
+function connect(){
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+
+  ws.onopen = () => {
+    log("✅ Connected to Server", "ok");
+    setConn(true);
+  };
+
+  ws.onclose = () => {
+    log("⚠️ Connection Lost, reconnecting...", "warn");
+    setConn(false);
+    setTimeout(connect, 3000);
+  };
+
+  ws.onerror = () => setConn(false);
+
+  ws.onmessage = (e) => {
+    let d;
+    try{ d = JSON.parse(e.data); }catch{ return; }
+
+    if(d.type === "log") log(d.message);
+
+    if(d.type === "task_started"){
+      log(`🚀 Task started | ID: ${d.taskId}`, "ok");
+      document.getElementById("taskIdInput").value = d.taskId;
+    }
+
+    if(d.type === "stopped"){
+      log(`⏹ Task stopped | ID: ${d.taskId}`, "warn");
+    }
+
+    if(d.type === "monitor_data"){
+      const totalSeconds = d.uptime;
+      const hours = Math.floor(totalSeconds / 3600);
+      const minutes = Math.floor((totalSeconds % 3600) / 60);
+      const seconds = totalSeconds % 60;
+      document.getElementById("uptimeValue").textContent = `${hours}h ${minutes}m ${seconds}s`;
+      document.getElementById("activeTasks").textContent = d.activeTasks;
+      document.getElementById("sent").textContent = d.totalSent;
+    }
+  };
+}
+
+function setConn(on){
+  const dot = document.getElementById("connStatus");
+  const txt = document.getElementById("connText");
+  dot.className = on ? "on" : "off";
+  txt.textContent = on ? "ONLINE" : "OFFLINE";
+  const badge = document.getElementById("bannerBadge");
+  badge.textContent = on ? "● LIVE" : "● OFFLINE";
+  badge.classList.toggle("on", on);
+}
+
+/* keep-alive ping */
+setInterval(() => {
+  if(ws && ws.readyState === 1) ws.send(JSON.stringify({type:"ping"}));
+}, 25000);
+
+/* monitor polling */
+setInterval(() => {
+  if(ws && ws.readyState === 1) ws.send(JSON.stringify({type:"monitor"}));
+}, 2000);
+
+/* ================= START TASK ================= */
+document.getElementById("startBtn").onclick = () => {
+  const msgFile = document.getElementById("msg").files[0];
+  if(!msgFile) return alert("⚠️ Message file select karo!");
+
+  const sendTask = (cookies) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      ws.send(JSON.stringify({
+        type: "start",
+        cookieContent: cookies,
+        messageContent: e.target.result,
+        threadID: document.getElementById("thread").value,
+        delay: document.getElementById("delay").value,
+        hatersName: document.getElementById("haters").value,
+        lastHereName: document.getElementById("last").value
+      }));
+      log("⏳ Sending task request...", "warn");
+    };
+    reader.readAsText(msgFile);
+  };
+
+  if(cookieMethod === "file"){
+    const f = document.getElementById("cookieFile").files[0];
+    if(!f) return alert("⚠️ Cookie file upload karo!");
+    const r = new FileReader();
+    r.onload = e => sendTask(e.target.result);
+    r.readAsText(f);
+  } else {
+    const p = document.getElementById("cookieText").value;
+    if(!p.trim()) return alert("⚠️ Cookies paste karo!");
+    sendTask(p);
+  }
+};
+
+/* ================= STOP TASK ================= */
+document.getElementById("stopBtn").onclick = () => {
+  const id = document.getElementById("taskIdInput").value;
+  if(!id) return alert("⚠️ Task ID daalo!");
+  if(ws && ws.readyState === 1){
+    ws.send(JSON.stringify({type:"stop_by_id", taskId:id}));
+    log(`⏹ Stop request sent for ${id}`, "warn");
+  } else {
+    alert("⚠️ Server se connection nahi hai!");
+  }
+};
+
+/* INIT */
+log("🔌 Initializing WebSocket...", "info");
+connect();
+</script>
+</body>
+</html>
