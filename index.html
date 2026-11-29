@@ -16,7 +16,6 @@ body{
   overflow-x:hidden;
 }
 
-/* ===== faint fixed texture, no animation = fast ===== */
 .bg-glow{
   position:fixed;inset:0;z-index:0;pointer-events:none;
   background:
@@ -72,7 +71,7 @@ body{
 }
 .banner-badge.on{color:#35d399;border-color:rgba(53,211,153,.4)}
 
-/* ===== SECTIONS (ledger, not card kit) ===== */
+/* ===== SECTIONS ===== */
 .section{
   margin-top:34px;
   animation:fadeUp .4s ease both;
@@ -101,7 +100,7 @@ body{
 }
 #connStatus.on{background:#35d399;box-shadow:0 0 6px #35d399}
 
-/* ===== MONITOR — mono ledger, not a card grid ===== */
+/* ===== MONITOR ===== */
 .monitor-grid{
   display:grid;grid-template-columns:repeat(3,1fr);
 }
@@ -153,7 +152,6 @@ input[type="file"]::file-selector-button{
 }
 input[type="file"]::file-selector-button:hover{border-color:#ffb020;color:#ffb020}
 
-/* segmented toggle — flat tabs w/ sliding underline */
 .seg{
   display:flex;margin-top:8px;border-bottom:1px solid rgba(255,255,255,.12);
 }
@@ -165,7 +163,6 @@ input[type="file"]::file-selector-button:hover{border-color:#ffb020;color:#ffb02
 }
 .seg button.active{ color:#f3efe6;border-color:#ffb020; }
 
-/* ===== BUTTONS ===== */
 .btn{
   width:100%;padding:14px;margin-top:26px;border-radius:8px;
   font-family:'Space Grotesk',sans-serif;font-size:.92rem;font-weight:600;letter-spacing:.2px;
@@ -205,6 +202,69 @@ input[type="file"]::file-selector-button:hover{border-color:#ffb020;color:#ffb02
 .footer b{color:#ffb020}
 .hidden{display:none}
 
+/* ===== A-Z TASK PANEL ===== */
+#taskPanel{
+  position:fixed;top:24px;right:20px;width:260px;z-index:9999;
+  background:rgba(19,19,22,0.92);
+  border:1px solid rgba(255,176,32,.35);
+  border-radius:8px;
+  box-shadow:0 8px 32px rgba(0,0,0,.6), 0 0 0 1px rgba(0,0,0,.4);
+  backdrop-filter:blur(8px);
+  max-height:calc(100vh - 48px);
+  overflow:hidden;
+  font-family:'JetBrains Mono',monospace;
+}
+#taskPanel .tp-head{
+  padding:11px 14px;
+  border-bottom:1px solid rgba(255,255,255,.08);
+  font-size:.72rem;color:#ffb020;letter-spacing:.6px;
+  display:flex;align-items:center;justify-content:space-between;
+}
+#taskPanel .tp-head .count{
+  background:rgba(255,176,32,.15);color:#ffb020;
+  padding:1px 7px;border-radius:4px;font-size:.68rem;
+}
+#taskList{
+  padding:8px;max-height:calc(100vh - 120px);overflow-y:auto;
+}
+#taskList::-webkit-scrollbar{width:6px}
+#taskList::-webkit-scrollbar-thumb{background:#2a2a30;border-radius:8px}
+.task-item{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:9px 10px;margin-bottom:6px;
+  background:#0e0e11;
+  border:1px solid rgba(255,255,255,.07);
+  border-radius:6px;
+  cursor:pointer;
+  transition:all .15s;
+}
+.task-item:hover{
+  background:#1a1210;
+  border-color:rgba(255,82,82,.55);
+  transform:translateX(-2px);
+  box-shadow:0 0 12px rgba(255,82,82,.15);
+}
+.task-item .tid{
+  color:#ffb020;font-weight:700;font-size:.92rem;letter-spacing:.5px;
+}
+.task-item .tmeta{
+  color:#8d8b93;font-size:.66rem;text-align:right;line-height:1.35;
+}
+.task-item .tmeta b{color:#35d399;font-weight:600}
+.tp-empty{
+  padding:16px;color:#5c5a62;font-size:.75rem;text-align:center;
+}
+
+@media(max-width:900px){
+  /* Mobile: task panel becomes non-fixed strip below banner */
+  #taskPanel{
+    position:static;width:92%;max-width:660px;
+    margin:16px auto 0;
+    max-height:220px;
+  }
+  #taskList{max-height:170px}
+}
+
 @media(max-width:480px){
   .banner-title{font-size:1.9rem}
   .monitor-grid{grid-template-columns:1fr 1fr}
@@ -216,6 +276,17 @@ input[type="file"]::file-selector-button:hover{border-color:#ffb020;color:#ffb02
 
 <div class="bg-glow"></div>
 <div class="grid-overlay"></div>
+
+<!-- ============ A-Z TASK PANEL ============ -->
+<div id="taskPanel">
+  <div class="tp-head">
+    <span>ACTIVE TASKS · A–Z</span>
+    <span class="count" id="tpCount">0</span>
+  </div>
+  <div id="taskList">
+    <div class="tp-empty">No active tasks</div>
+  </div>
+</div>
 
 <div class="container">
 
@@ -293,14 +364,14 @@ input[type="file"]::file-selector-button:hover{border-color:#ffb020;color:#ffb02
     <button id="startBtn" class="btn start">⚡ START TASK</button>
   </div>
 
-  <!-- ============ STOP TASK ============ -->
+  <!-- ============ STOP TASK (manual ID) ============ -->
   <div class="section">
     <div class="section-head">
       <h2>⏹ Stop Task</h2>
       <span class="tag">KILL</span>
     </div>
     <label>Task ID <span class="req">*</span></label>
-    <input type="text" id="taskIdInput" placeholder="Task ID yahan daalo...">
+    <input type="text" id="taskIdInput" placeholder="Task ID yahan daalo (A, B, C...)">
     <button id="stopBtn" class="btn stop">⏹ STOP</button>
   </div>
 
@@ -318,9 +389,7 @@ input[type="file"]::file-selector-button:hover{border-color:#ffb020;color:#ffb02
 
 <script>
 /* ============================================================
-   👑 BANNER CONFIG — APNI IMAGE KA LINK YAHAN DAALO 👑
-   Neeche double quotes ke andar apni image ka link paste karo.
-   Link khali chhoda to default COOKIE SERVER banner dikhega.
+   👑 BANNER CONFIG
    ============================================================ */
 const BANNER_URL = "https://i.ibb.co/wZCd6w7R/facusio-wallpaper-7415568-1920.jpg";
 
@@ -356,6 +425,42 @@ function setMethod(m){
   document.getElementById("pasteInputArea").classList.toggle("hidden", m !== "paste");
 }
 
+/* ================= A-Z TASK PANEL RENDER ================= */
+const taskListEl = document.getElementById("taskList");
+const tpCountEl  = document.getElementById("tpCount");
+
+function renderTasks(tasks){
+  if(!tasks || tasks.length === 0){
+    taskListEl.innerHTML = '<div class="tp-empty">No active tasks</div>';
+    tpCountEl.textContent = "0";
+    return;
+  }
+  tasks.sort((a,b)=> a.taskId.localeCompare(b.taskId));
+  tpCountEl.textContent = String(tasks.length);
+
+  taskListEl.innerHTML = tasks.map(t => `
+    <div class="task-item" data-taskid="${t.taskId}">
+      <span class="tid">[${t.taskId}]</span>
+      <span class="tmeta">
+        <b>${t.sent}/${t.totalMessages}</b> · ${t.delay}s · L${t.loop}
+      </span>
+    </div>
+  `).join("");
+
+  taskListEl.querySelectorAll(".task-item").forEach(el => {
+    el.onclick = () => {
+      const id = el.dataset.taskid;
+      if(!confirm(`Stop task [${id}] ?`)) return;
+      if(ws && ws.readyState === 1){
+        ws.send(JSON.stringify({type:"stop_by_id", taskId:id}));
+        log(`⏹ Stop request sent for [${id}]`, "warn");
+      } else {
+        log("⚠️ Server not connected", "err");
+      }
+    };
+  });
+}
+
 /* ================= WEBSOCKET ================= */
 let ws;
 function connect(){
@@ -364,6 +469,8 @@ function connect(){
   ws.onopen = () => {
     log("✅ Connected to Server", "ok");
     setConn(true);
+    // 🔴 request current task list on connect
+    ws.send(JSON.stringify({type:"get_tasks"}));
   };
 
   ws.onclose = () => {
@@ -397,6 +504,11 @@ function connect(){
       document.getElementById("uptimeValue").textContent = `${hours}h ${minutes}m ${seconds}s`;
       document.getElementById("activeTasks").textContent = d.activeTasks;
       document.getElementById("sent").textContent = d.totalSent;
+    }
+
+    // 🔴 A-Z task list update
+    if(d.type === "task_list"){
+      renderTasks(d.tasks);
     }
   };
 }
@@ -456,13 +568,13 @@ document.getElementById("startBtn").onclick = () => {
   }
 };
 
-/* ================= STOP TASK ================= */
+/* ================= STOP TASK (manual input) ================= */
 document.getElementById("stopBtn").onclick = () => {
-  const id = document.getElementById("taskIdInput").value;
+  const id = (document.getElementById("taskIdInput").value || "").trim().toUpperCase();
   if(!id) return alert("⚠️ Task ID daalo!");
   if(ws && ws.readyState === 1){
     ws.send(JSON.stringify({type:"stop_by_id", taskId:id}));
-    log(`⏹ Stop request sent for ${id}`, "warn");
+    log(`⏹ Stop request sent for [${id}]`, "warn");
   } else {
     alert("⚠️ Server se connection nahi hai!");
   }
