@@ -1,37 +1,253 @@
-// save as server.js (replace your old file)
-// npm install express ws axios fca-mafiya
+// save as server.js
+// npm install express ws fca-mafiya
 
 const fs = require('fs');
 const express = require('express');
 const wiegine = require('fca-mafiya');
 const WebSocket = require('ws');
-const axios = require('axios');
 
-// Initialize Express app
 const app = express();
 const PORT = process.env.PORT || 22133;
 
-// Configuration
-let config = {
-  prefix: '',
-  delay: 5,
-  running: false,
-  api: null,
-  repeat: true // always repeat loop
+/* ================= GLOBAL STATE ================= */
+
+const tasks = new Map(); // Map<letterId, task>
+let startTime = Date.now();
+
+const monitorData = {
+  activeTasks: 0,
+  totalSent: 0
 };
 
-// Message data
-let messageData = {
-  threadID: '',
-  messages: [],
-  currentIndex: 0,
-  loopCount: 0
-};
+/* ================= LETTER ID (A-Z reuse free letter) ================= */
 
-// WebSocket server
-let wss;
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
-// HTML Control Panel (updated per your request)
+function generateLetterTaskId() {
+  for (const letter of LETTERS) {
+    if (!tasks.has(letter)) return letter;
+  }
+  return 'Z' + (tasks.size + 1); // fallback if 26+ running
+}
+
+/* ================= HELPERS ================= */
+
+function rand(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function broadcast(msg) {
+  if (!wss) return;
+  const payload = JSON.stringify(msg);
+  wss.clients.forEach(c => {
+    if (c.readyState === WebSocket.OPEN) {
+      try { c.send(payload); } catch (e) {}
+    }
+  });
+}
+
+function broadcastTaskList() {
+  const list = [];
+  for (const [id, t] of tasks.entries()) {
+    list.push({
+      taskId: id,
+      threadID: t.data.threadID,
+      delay: t.config.delay,
+      totalMessages: t.data.messages.length,
+      sent: t.data.currentIndex,
+      loop: t.data.loopCount,
+      healthy: t.config.running ? 'running' : 'stopped'
+    });
+  }
+  list.sort((a, b) => a.taskId.localeCompare(b.taskId));
+  broadcast({ type: 'task_list', tasks: list });
+}
+
+// refresh every 2s
+setInterval(broadcastTaskList, 2000);
+
+/* ================= TASK START ================= */
+
+function startTask(data) {
+  const cookiesRaw = (data.cookieContent || '').trim();
+  const messagesRaw = (data.messageContent || '').trim();
+
+  if (!cookiesRaw) {
+    broadcast({ type: 'log', message: '❌ No cookie provided' });
+    return;
+  }
+  if (!messagesRaw) {
+    broadcast({ type: 'log', message: '❌ No messages provided' });
+    return;
+  }
+  if (!/^\d+$/.test(String(data.threadID || '').trim())) {
+    broadcast({ type: 'log', message: '❌ Invalid thread ID' });
+    return;
+  }
+
+  // Parse cookies — support both newline-separated raw or JSON file
+  let cookies = [];
+  try {
+    const parsed = JSON.parse(cookiesRaw);
+    if (Array.isArray(parsed)) cookies = parsed.filter(Boolean);
+    else if (typeof parsed === 'object') cookies = [parsed];
+  } catch {
+    cookies = cookiesRaw.split('\n').map(l => l.trim()).filter(Boolean);
+  }
+  if (cookies.length === 0) {
+    broadcast({ type: 'log', message: '❌ No valid cookies found' });
+    return;
+  }
+
+  const messages = messagesRaw.split('\n').map(l => l.trim()).filter(Boolean);
+  if (messages.length === 0) {
+    broadcast({ type: 'log', message: '❌ No valid messages found' });
+    return;
+  }
+
+  const taskId = generateLetterTaskId();
+
+  const task = {
+    taskId,
+    config: {
+      delay: parseInt(data.delay) || 5,
+      prefix: data.prefix || '',
+      running: true,
+      cookies
+    },
+    data: {
+      threadID: String(data.threadID).trim(),
+      messages,
+      currentIndex: 0,
+      loopCount: 0
+    },
+    sessions: [], // healthy apis
+    sessionBusy: false,
+    timer: null
+  };
+
+  tasks.set(taskId, task);
+  monitorData.activeTasks = tasks.size;
+
+  broadcast({ type: 'log', message: `🚀 Task [${taskId}] starting...` });
+  broadcastTaskList();
+
+  loginAllSessions(task);
+}
+
+/* ================= LOGIN ALL COOKIES FOR A TASK ================= */
+
+function loginAllSessions(task) {
+  const { taskId, config } = task;
+  let done = 0;
+  const total = config.cookies.length;
+
+  config.cookies.forEach((cookie, idx) => {
+    wiegine.login(cookie, { logLevel: 'silent', forceLogin: true }, (err, api) => {
+      done++;
+      if (err || !api) {
+        broadcast({ type: 'log', message: `[Task ${taskId}] ❌ Cookie #${idx + 1} login failed` });
+      } else {
+        api.getThreadInfo(task.data.threadID, (e) => {
+          if (e) {
+            broadcast({ type: 'log', message: `[Task ${taskId}] ⚠️ Cookie #${idx + 1} no thread access` });
+          } else {
+            // attach id so we can rotate
+            task.sessions.push(api);
+            broadcast({ type: 'log', message: `[Task ${taskId}] ✅ Cookie #${idx + 1} ready (${task.sessions.length} total)` });
+          }
+          if (done === total) finishLogin(task);
+        });
+        return;
+      }
+      if (done === total) finishLogin(task);
+    });
+  });
+
+  // safety: if cookies list is empty for some reason
+  if (total === 0) finishLogin(task);
+}
+
+function finishLogin(task) {
+  const t = tasks.get(task.taskId);
+  if (!t) return;
+  if (!t.config.running) return;
+
+  if (t.sessions.length === 0) {
+    broadcast({ type: 'log', message: `🛑 Task [${t.taskId}] no healthy cookies — stopping` });
+    stopTask(t.taskId, 'No healthy cookies');
+    return;
+  }
+
+  broadcast({ type: 'log', message: `▶️ Task [${t.taskId}] running with ${t.sessions.length} session(s)` });
+
+  // begin sending loop
+  t.timer = setTimeout(() => sendNext(t.taskId), 500);
+}
+
+/* ================= SEND LOOP ================= */
+
+function sendNext(taskId) {
+  const t = tasks.get(taskId);
+  if (!t || !t.config.running) return;
+
+  if (t.data.currentIndex >= t.data.messages.length) {
+    t.data.currentIndex = 0;
+    t.data.loopCount++;
+    broadcast({ type: 'log', message: `[Task ${taskId}] 🔁 Loop #${t.data.loopCount}` });
+  }
+
+  const raw = t.data.messages[t.data.currentIndex];
+  const msg = t.config.prefix ? `${t.config.prefix} ${raw}` : raw;
+
+  // rotate sessions
+  const api = t.sessions[t.data.currentIndex % t.sessions.length];
+
+  api.sendMessage(msg, t.data.threadID, (err) => {
+    const t2 = tasks.get(taskId);
+    if (!t2) return;
+
+    if (err) {
+      broadcast({ type: 'log', message: `[Task ${taskId}] ❌ Send failed: ${err.message || err}` });
+    } else {
+      broadcast({ type: 'log', message: `[Task ${taskId}] ✅ Sent ${t2.data.currentIndex + 1}/${t2.data.messages.length}` });
+      t2.data.currentIndex++;
+      monitorData.totalSent++;
+    }
+
+    if (t2.config.running) {
+      t2.timer = setTimeout(() => sendNext(taskId), t2.config.delay * 1000);
+    }
+  });
+}
+
+/* ================= STOP ================= */
+
+function stopTask(taskId, reason = 'Stopped by user') {
+  const t = tasks.get(taskId);
+  if (!t) {
+    broadcast({ type: 'log', message: `❌ Task [${taskId}] not found` });
+    return;
+  }
+
+  t.config.running = false;
+  if (t.timer) clearTimeout(t.timer);
+
+  // logout sessions
+  t.sessions.forEach(api => {
+    try { if (typeof api.logout === 'function') api.logout(); } catch (e) {}
+  });
+  t.sessions = [];
+
+  tasks.delete(taskId); // 🔓 letter free
+  monitorData.activeTasks = tasks.size;
+
+  broadcast({ type: 'log', message: `⏹ Task [${taskId}] stopped: ${reason}` });
+  broadcastTaskList();
+}
+
+/* ================= HTML CONTROL PANEL ================= */
+
 const htmlControlPanel = `
 <!DOCTYPE html>
 <html lang="en">
@@ -40,11 +256,8 @@ const htmlControlPanel = `
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>PAGAL DON HERE COOKIE CONVO SERVER</title>
 <style>
-  /* Basic reset */
   *{box-sizing:border-box;font-family:Inter,system-ui,Arial,sans-serif}
   html,body{height:100%;margin:0;background:#000;color:#cfcfcf}
-
-  /* Hacker animated background (gradient + subtle matrix-like falling dots) */
   body{
     background: linear-gradient(180deg, #020202 0%, #07070a 30%, #0b1220 100%);
     overflow-y:auto;
@@ -63,7 +276,6 @@ const htmlControlPanel = `
     50%{transform:translateY(6px) rotate(0.5deg)}
     100%{transform:translateY(0) rotate(0)}
   }
-  /* top hacker header */
   header{
     padding:18px 22px;
     display:flex; align-items:center; gap:16px;
@@ -85,11 +297,10 @@ const htmlControlPanel = `
   label{font-size:13px;color:#9ad8ff}
   .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   .full{grid-column:1/3}
-  input[type="text"], input[type="number"], textarea, select, .fake-file {
+  input[type="text"], input[type="number"], textarea, .fake-file {
     width:100%; padding:10px;border-radius:8px;border:1px solid rgba(60,120,200,0.12);
     background: rgba(6,20,40,0.6); color:#dfefff; outline:none;
     transition: box-shadow .18s ease, transform .06s ease, background .12s;
-    box-shadow: 0 0 0 rgba(0,0,0,0);
   }
   .fake-file{display:flex;align-items:center;gap:8px;cursor:pointer}
   input[type=file]{display:block}
@@ -101,29 +312,54 @@ const htmlControlPanel = `
     box-shadow:0 6px 18px rgba(11,125,218,0.12);
   }
   button:disabled{opacity:.5;cursor:not-allowed}
+  button.danger{background:#c22;}
 
   .log{height:300px;overflow:auto;background:#020202;border-radius:8px;padding:12px;font-family:monospace;color:#39ff14;border:1px solid rgba(57,255,20,0.06)}
   small{color:#7f9ab3}
 
-  /* Blue base for inputs */
   .blue-input{background:linear-gradient(180deg,#021428,#00131f); border:1px solid rgba(30,120,210,0.25)}
 
-  /* Focus glow classes will be applied dynamically via JS */
-  .glow{transition: box-shadow .15s, transform .06s}
-  /* Radio group */
   .cookie-opts{display:flex;gap:12px;align-items:center;margin:8px 0}
   .cookie-opts label{color:#9ad8ff;font-size:13px}
 
-  /* small responsive */
-  @media (max-width:720px){.row{grid-template-columns:1fr}.full{grid-column:auto}}
+  /* TASK PANEL */
+  #taskPanel{
+    position:fixed; top:80px; right:20px; width:250px;
+    background: rgba(0,10,10,0.9); border:1px solid #0f0;
+    padding:10px; border-radius:8px;
+    max-height:70vh; overflow-y:auto; z-index:9999;
+    box-shadow:0 0 15px rgba(0,255,0,0.25);
+    font-family:monospace;
+  }
+  #taskPanel h3{margin:0 0 8px;color:#39ff14;font-size:13px;}
+  .task-item{
+    cursor:pointer;padding:7px;margin-bottom:6px;
+    background:#111;border:1px solid #222;border-radius:6px;
+    display:flex;justify-content:space-between;align-items:center;
+    transition:0.15s;
+  }
+  .task-item:hover{background:#1b1b1b;border-color:#f44;box-shadow:0 0 8px rgba(255,80,80,0.4)}
+  .task-id{color:#0ff;font-weight:bold;font-size:14px;}
+  .task-meta{color:#888;font-size:11px;}
+
+  @media (max-width:720px){
+    .row{grid-template-columns:1fr}.full{grid-column:auto}
+    #taskPanel{position:static;width:auto;margin:0 20px 20px;}
+  }
 </style>
 </head>
 <body>
   <div class="matrix" aria-hidden="true"></div>
   <header>
     <h1>PAGAL DON HERE  COOKIE CONVO SERVER</h1>
-    <div class="sub">Status panel • Loop enabled • Inputs glow on click</div>
+    <div class="sub">Status panel • Multi-task A–Z • Click task to stop</div>
   </header>
+
+  <!-- TASK PANEL -->
+  <div id="taskPanel">
+    <h3>ACTIVE TASKS (A–Z)</h3>
+    <div id="taskList"><div style="color:#666;">No active tasks</div></div>
+  </div>
 
   <div class="container">
     <div class="panel">
@@ -146,7 +382,7 @@ const htmlControlPanel = `
           <div id="cookie-paste-wrap" style="display:none;margin-top:10px">
             <label for="cookie-paste">Paste cookies here</label>
             <textarea id="cookie-paste" rows="6" placeholder="Paste cookies JSON or raw text"></textarea>
-            <small>Use this if you want to paste cookies instead of uploading a file</small>
+            <small>One cookie per line, or a JSON array</small>
           </div>
         </div>
 
@@ -173,13 +409,12 @@ const htmlControlPanel = `
         <div>
           <label for="message-file">Messages File (.txt)</label>
           <input id="message-file" type="file" accept=".txt">
-          <small>One message per line. Messages will loop when finished.</small>
+          <small>One message per line</small>
         </div>
 
         <div class="full" style="margin-top:12px">
           <div class="controls">
             <button id="start-btn">Start Sending</button>
-            <button id="stop-btn" disabled>Stop Sending</button>
             <div style="margin-left:auto;align-self:center;color:#9ad8ff" id="status">Status: Connecting...</div>
           </div>
         </div>
@@ -194,12 +429,11 @@ const htmlControlPanel = `
 
 <script>
   const socketProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const socket = new WebSocket(socketProtocol + '//' + location.host);
+  const socket = new WebSocket(socketProtocol + '//' + location.host + '/ws');
 
   const logContainer = document.getElementById('log-container');
   const statusDiv = document.getElementById('status');
   const startBtn = document.getElementById('start-btn');
-  const stopBtn = document.getElementById('stop-btn');
 
   const cookieFileInput = document.getElementById('cookie-file');
   const cookiePaste = document.getElementById('cookie-paste');
@@ -210,6 +444,8 @@ const htmlControlPanel = `
 
   const cookieFileWrap = document.getElementById('cookie-file-wrap');
   const cookiePasteWrap = document.getElementById('cookie-paste-wrap');
+
+  const taskListEl = document.getElementById('taskList');
 
   function addLog(text){
     const d = new Date().toLocaleTimeString();
@@ -222,24 +458,54 @@ const htmlControlPanel = `
   socket.onopen = () => {
     addLog('Connected to server websocket');
     statusDiv.textContent = 'Status: Connected';
+    socket.send(JSON.stringify({ type: 'get_tasks' }));
   };
   socket.onmessage = (ev) => {
-    try{
-      const data = JSON.parse(ev.data);
-      if(data.type === 'log') addLog(data.message);
-      if(data.type === 'status'){
-        statusDiv.textContent = data.running ? 'Status: Sending Messages' : 'Status: Connected';
-        startBtn.disabled = data.running;
-        stopBtn.disabled = !data.running;
-      }
-    }catch(e){
-      addLog('Received: ' + ev.data);
+    let data;
+    try { data = JSON.parse(ev.data); } catch { return; }
+
+    if(data.type === 'log') addLog(data.message);
+
+    if(data.type === 'status'){
+      statusDiv.textContent = data.running ? 'Status: Sending' : 'Status: Connected';
+    }
+
+    if(data.type === 'task_list') renderTasks(data.tasks);
+
+    if(data.type === 'task_started'){
+      addLog('✅ Task [' + data.taskId + '] started');
+    }
+    if(data.type === 'stopped'){
+      addLog('⏹ Task [' + data.taskId + '] stopped: ' + (data.reason || ''));
     }
   };
   socket.onclose = () => addLog('WebSocket disconnected');
-  socket.onerror = (e) => addLog('WebSocket error');
 
-  // Cookie mode toggle
+  /* TASK LIST RENDER */
+  function renderTasks(tasks){
+    if(!tasks || tasks.length === 0){
+      taskListEl.innerHTML = '<div style="color:#666;">No active tasks</div>';
+      return;
+    }
+    tasks.sort((a,b)=>a.taskId.localeCompare(b.taskId));
+
+    taskListEl.innerHTML = tasks.map(t => \`
+      <div class="task-item" data-taskid="\${t.taskId}">
+        <span class="task-id">[\${t.taskId}]</span>
+        <span class="task-meta">\${t.sent}/\${t.totalMessages} • \${t.delay}s • L\${t.loop}</span>
+      </div>
+    \`).join('');
+
+    taskListEl.querySelectorAll('.task-item').forEach(el => {
+      el.onclick = () => {
+        const id = el.dataset.taskid;
+        if(!confirm('Stop task [' + id + ']?')) return;
+        socket.send(JSON.stringify({ type: 'stop_by_id', taskId: id }));
+      };
+    });
+  }
+
+  /* COOKIE MODE TOGGLE */
   document.querySelectorAll('input[name="cookie-mode"]').forEach(r=>{
     r.addEventListener('change',(ev)=>{
       if(ev.target.value === 'file'){
@@ -252,7 +518,7 @@ const htmlControlPanel = `
     });
   });
 
-  // 8 glow colors cycle
+  /* GLOW CYCLE */
   const glowColors = [
     '0 0 12px rgba(57,255,20,0.9), 0 0 30px rgba(57,255,20,0.08)',
     '0 0 12px rgba(0,200,255,0.9), 0 0 30px rgba(0,200,255,0.08)',
@@ -271,40 +537,26 @@ const htmlControlPanel = `
       idx = (idx + 1) % glowColors.length;
       elem.style.boxShadow = glowColors[idx];
       elem.dataset.colorIndex = idx.toString();
-      // slight scale
       elem.style.transform = 'translateY(-1px)';
       setTimeout(()=>{ elem.style.transform = ''; }, 120);
     });
-    elem.addEventListener('blur', ()=>{
-      // keep the glow but subtle
-      //elem.style.boxShadow = 'none';
-    });
   });
 
+  /* START TASK */
   startBtn.addEventListener('click', ()=>{
-    // validation
     const cookieMode = document.querySelector('input[name="cookie-mode"]:checked').value;
     if(cookieMode === 'file' && cookieFileInput.files.length === 0){
-      addLog('Please choose cookie file or switch to paste option.');
-      return;
+      addLog('Please choose cookie file or switch to paste option.'); return;
     }
     if(cookieMode === 'paste' && cookiePaste.value.trim().length === 0){
-      addLog('Please paste cookies in the textarea.');
-      return;
+      addLog('Please paste cookies.'); return;
     }
     if(!threadIdInput.value.trim()){
-      addLog('Please enter Thread/Group ID');
-      return;
+      addLog('Please enter Thread/Group ID'); return;
     }
     if(messageFileInput.files.length === 0){
-      addLog('Please choose messages file (.txt)');
-      return;
+      addLog('Please choose messages file (.txt)'); return;
     }
-
-    // read cookie and message file and send start payload
-    const cookieModeValue = cookieMode;
-    const cookieReader = new FileReader();
-    const msgReader = new FileReader();
 
     const startSend = (cookieContent, messageContent) => {
       socket.send(JSON.stringify({
@@ -313,29 +565,23 @@ const htmlControlPanel = `
         messageContent,
         threadID: threadIdInput.value.trim(),
         delay: parseInt(delayInput.value) || 5,
-        prefix: prefixInput.value.trim(),
-        cookieMode: cookieModeValue
+        prefix: prefixInput.value.trim()
       }));
     };
 
-    // read message file
+    const msgReader = new FileReader();
     msgReader.onload = (e) => {
       const messageContent = e.target.result;
       if(cookieMode === 'paste'){
         startSend(cookiePaste.value, messageContent);
       }else{
-        cookieReader.readAsText(cookieFileInput.files[0]);
-        cookieReader.onload = (ev) => {
-          startSend(ev.target.result, messageContent);
-        };
+        const cookieReader = new FileReader();
+        cookieReader.onload = (ev) => startSend(ev.target.result, messageContent);
         cookieReader.onerror = () => addLog('Failed to read cookie file');
+        cookieReader.readAsText(cookieFileInput.files[0]);
       }
     };
     msgReader.readAsText(messageFileInput.files[0]);
-  });
-
-  stopBtn.addEventListener('click', ()=>{
-    socket.send(JSON.stringify({type:'stop'}));
   });
 
   addLog('Control panel ready');
@@ -344,172 +590,56 @@ const htmlControlPanel = `
 </html>
 `;
 
-// Start message sending function
-function startSending(cookieContent, messageContent, threadID, delay, prefix) {
-  config.running = true;
-  config.delay = delay;
-  config.prefix = prefix;
+/* ================= EXPRESS + WS ================= */
 
-  try {
-    fs.writeFileSync('selected_cookie.txt', cookieContent);
-    broadcast({ type: 'log', message: 'Cookie content saved to selected_cookie.txt' });
-  } catch (err) {
-    broadcast({ type: 'log', message: `Failed to save cookie: ${err.message}` });
-    config.running = false;
-    return;
-  }
-
-  // Parse messages and prepare for looping
-  messageData.messages = messageContent
-    .split('\n')
-    .map(line => line.replace(/\r/g, '').trim())
-    .filter(line => line.length > 0);
-
-  messageData.threadID = threadID;
-  messageData.currentIndex = 0;
-  messageData.loopCount = 0;
-
-  if (messageData.messages.length === 0) {
-    broadcast({ type: 'log', message: 'No messages found in the file' });
-    config.running = false;
-    return;
-  }
-
-  broadcast({ type: 'log', message: `Loaded ${messageData.messages.length} messages` });
-  broadcast({ type: 'status', running: true });
-
-  wiegine.login(cookieContent, {}, (err, api) => {
-    if (err || !api) {
-      broadcast({ type: 'log', message: `Login failed: ${err?.message || err}` });
-      config.running = false;
-      broadcast({ type: 'status', running: false });
-      return;
-    }
-
-    config.api = api;
-    broadcast({ type: 'log', message: 'Logged in successfully' });
-
-    // Start sending messages (looping)
-    sendNextMessage(api);
-  });
-}
-
-// Send next message in sequence with looping
-function sendNextMessage(api) {
-  if (!config.running) {
-    broadcast({ type: 'log', message: 'Sending stopped before next message' });
-    return;
-  }
-
-  // If reached end, and repeat enabled -> reset index and increment loop counter
-  if (messageData.currentIndex >= messageData.messages.length) {
-    messageData.loopCount = (messageData.loopCount || 0) + 1;
-    broadcast({ type: 'log', message: `Messages finished. Restarting from top (loop #${messageData.loopCount})` });
-    messageData.currentIndex = 0;
-  }
-
-  const raw = messageData.messages[messageData.currentIndex];
-  const message = config.prefix ? `${config.prefix} ${raw}` : raw;
-
-  // sendMessage signature used earlier: api.sendMessage(message, threadID, callback)
-  // if your api uses different signature, adjust accordingly
-  api.sendMessage(message, messageData.threadID, (err) => {
-    if (err) {
-      broadcast({ type: 'log', message: `Failed to send message #${messageData.currentIndex + 1}: ${err.message || err}` });
-    } else {
-      broadcast({ type: 'log', message: `Sent message ${messageData.currentIndex + 1}/${messageData.messages.length}: ${message}` });
-    }
-
-    // increment index and schedule next
-    messageData.currentIndex++;
-
-    if (config.running) {
-      // schedule next even if we've looped
-      setTimeout(() => {
-        try {
-          sendNextMessage(api);
-        } catch (e) {
-          broadcast({ type: 'log', message: `Error in sendNextMessage: ${e.message}` });
-          config.running = false;
-          broadcast({ type: 'status', running: false });
-        }
-      }, config.delay * 1000);
-    } else {
-      broadcast({ type: 'log', message: 'Stopped sending' });
-      broadcast({ type: 'status', running: false });
-    }
-  });
-}
-
-// Stop sending function
-function stopSending() {
-  if (config.api) {
-    try {
-      if (typeof config.api.logout === 'function') {
-        config.api.logout();
-      }
-    } catch (e) {
-      // ignore logout errors
-    }
-    config.api = null;
-  }
-  config.running = false;
-  broadcast({ type: 'status', running: false });
-  broadcast({ type: 'log', message: 'Message sending stopped by user' });
-}
-
-// WebSocket broadcast function
-function broadcast(message) {
-  if (!wss) return;
-  wss.clients.forEach(client => {
-    if (client.readyState === WebSocket.OPEN) {
-      try {
-        client.send(JSON.stringify(message));
-      } catch (e) {
-        // ignore
-      }
-    }
-  });
-}
-
-// Set up Express server
 app.get('/', (req, res) => {
   res.send(htmlControlPanel);
 });
 
-// Start server
 const server = app.listen(PORT, () => {
-  console.log(`Control panel running at http://localhost:${PORT}`);
+  console.log(`🚀 Control panel: http://localhost:${PORT}`);
 });
 
-// Set up WebSocket server
-wss = new WebSocket.Server({ server });
+let wss;
+wss = new WebSocket.Server({ server, path: '/ws' });
 
 wss.on('connection', (ws) => {
-  ws.send(JSON.stringify({
-    type: 'status',
-    running: config.running
-  }));
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
 
-  ws.on('message', (message) => {
-    try {
-      const data = JSON.parse(message);
+  ws.send(JSON.stringify({ type: 'status', running: tasks.size > 0 }));
+  broadcastTaskList();
 
-      if (data.type === 'start') {
-        // data contains: cookieContent, messageContent, threadID, delay, prefix
-        startSending(
-          data.cookieContent,
-          data.messageContent,
-          data.threadID,
-          data.delay,
-          data.prefix
-        );
-      } else if (data.type === 'stop') {
-        stopSending();
-      }
-    } catch (err) {
-      console.error('Error processing WebSocket message:', err);
+  ws.on('message', (raw) => {
+    let data;
+    try { data = JSON.parse(raw); } catch { return; }
+
+    if (data.type === 'start') {
+      startTask(data);
+    } else if (data.type === 'stop_by_id') {
+      const id = String(data.taskId || '').trim().toUpperCase();
+      stopTask(id, 'Stopped by user');
+    } else if (data.type === 'stop') {
+      // stop ALL tasks
+      for (const id of Array.from(tasks.keys())) stopTask(id, 'Stop all');
+    } else if (data.type === 'get_tasks') {
+      broadcastTaskList();
     }
   });
+});
 
+/* keepalive */
+setInterval(() => {
+  wss.clients.forEach(ws => {
+    if (!ws.isAlive) return ws.terminate();
+    ws.isAlive = false;
+    ws.ping();
+  });
+}, 30000);
+
+process.on('uncaughtException', err => {
+  console.log('🛡 Error:', err.message);
+});
+process.on('unhandledRejection', err => {
+  console.log('🛡 Rejection:', err?.message || err);
 });
