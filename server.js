@@ -3,7 +3,6 @@ const path = require('path');
 const express = require('express');
 const wiegine = require('fca-mafiya');
 const WebSocket = require('ws');
-const { v4: uuidv4 } = require('uuid');
 
 const app = express();
 const PORT = process.env.PORT || 8080;
@@ -17,6 +16,19 @@ const monitorData = {
   activeTasks: 0,
   totalSent: 0
 };
+
+/* ================= LETTER TASK ID GENERATOR (REUSE FREE LETTER) ================= */
+
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+
+function generateLetterTaskId() {
+  // Pehle free letter dhundo A-Z me
+  for (const letter of LETTERS) {
+    if (!tasks.has(letter)) return letter;
+  }
+  // Agar 26 ke 26 busy hain to fallback
+  return 'Z' + (tasks.size + 1);
+}
 
 /* ================= TASK CLASSES ================= */
 
@@ -205,7 +217,12 @@ function startTask(ws, data) {
     return ws.send(JSON.stringify({ type: 'log', message: '❌ Invalid thread ID' }));
   }
 
-  const taskId = uuidv4();
+  // 🔴 LETTER ID (A-Z, reuse free)
+  const taskId = generateLetterTaskId();
+
+  if (!/^[A-Z]$/.test(taskId)) {
+    ws.send(JSON.stringify({ type: 'log', message: `⚠️ 26 tasks already running. Task ID: ${taskId}` }));
+  }
 
   const config = new TaskConfig(delay, cookies);
   const msgData = new TaskMessageData(threadID, messages, haters, lastNames);
@@ -225,7 +242,10 @@ function startTask(ws, data) {
   tasks.set(taskId, task);
   monitorData.activeTasks = tasks.size;
 
-  manager.log(`🚀 Task started (${taskId})`);
+  manager.log(`🚀 Task [${taskId}] started`);
+
+  // 🔴 sab clients ko updated list bhejo
+  broadcastTaskList();
 
   createRawSessions(task).then(ok => {
     if (!ok) return stopTask(taskId, ws, 'No healthy cookies');
@@ -241,19 +261,60 @@ function startTask(ws, data) {
 
 function stopTask(taskId, ws, reason = 'Stopped') {
   const task = tasks.get(taskId);
-  if (!task) return;
+  if (!task) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'log', message: `❌ Task [${taskId}] not found` }));
+    }
+    return;
+  }
 
   if (task.intervalId) clearInterval(task.intervalId);
   task.config.running = false;
+
+  // 🔴 letter free ho jayega yahan
   tasks.delete(taskId);
   monitorData.activeTasks = tasks.size;
 
-  task.rawManager.log(`⏹ Task stopped: ${reason}`);
+  task.rawManager.log(`⏹ Task [${taskId}] stopped: ${reason}`);
 
-  if (ws.readyState === WebSocket.OPEN) {
+  // 🔴 sab clients ko updated list bhejo
+  broadcastTaskList();
+
+  if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: 'stopped', taskId, reason }));
   }
 }
+
+/* ================= BROADCAST ACTIVE TASK LIST ================= */
+
+function broadcastTaskList() {
+  const list = [];
+  for (const [id, t] of tasks.entries()) {
+    list.push({
+      taskId: id,
+      threadID: t.messageData.threadID,
+      delay: t.config.delay,
+      totalMessages: t.messageData.messages.length,
+      sent: t.messageData.currentIndex,
+      loop: t.messageData.loopCount,
+      status: t.config.running ? 'running' : 'stopped'
+    });
+  }
+
+  // A-Z sort
+  list.sort((a, b) => a.taskId.localeCompare(b.taskId));
+
+  const payload = JSON.stringify({ type: 'task_list', tasks: list });
+
+  wss.clients.forEach(client => {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(payload);
+    }
+  });
+}
+
+// Live progress refresh har 2 second
+setInterval(broadcastTaskList, 2000);
 
 /* ================= EXPRESS ================= */
 
@@ -282,7 +343,13 @@ wss.on('connection', (ws) => {
     try { data = JSON.parse(msg); } catch { return; }
 
     if (data.type === 'start') startTask(ws, data);
-    if (data.type === 'stop_by_id') stopTask(data.taskId, ws);
+
+    // 🔴 letter ID se stop
+    if (data.type === 'stop_by_id') {
+      const id = String(data.taskId || '').trim().toUpperCase();
+      stopTask(id, ws, 'Stopped by user');
+    }
+
     if (data.type === 'monitor') {
       ws.send(JSON.stringify({
         type: 'monitor_data',
@@ -290,6 +357,11 @@ wss.on('connection', (ws) => {
         activeTasks: monitorData.activeTasks,
         totalSent: monitorData.totalSent
       }));
+    }
+
+    // 🔴 connection par list maango
+    if (data.type === 'get_tasks') {
+      broadcastTaskList();
     }
   });
 });
